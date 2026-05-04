@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>VVJJ Educativo - Hand Tracking (Video + HandTracking espejados)</title>
+  <style>
+    :root{
+      --bg:#0b0f12;
+      --panel:#0f1417;
+      --accent:#1f8cff;
+      --success:#2ecc71;
+      --danger:#e74c3c;
+      --muted:#9aa6b2;
+      --hud-text:#e6eef3;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#071018 0%, #0b0f12 100%);font-family:Inter,Segoe UI,Roboto,Arial,sans-serif;color:var(--hud-text);}
+    .container{display:grid;grid-template-columns:1fr;align-items:start;justify-items:center;padding:12px;gap:12px;}
+    .stage{position:relative;width:960px;max-width:95vw;height:540px;background:#000;border-radius:10px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,0.6);border:1px solid rgba(255,255,255,0.03);}
+    /* Video espejado: transform:scaleX(-1) */
+    video#cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);}
+    canvas#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
+    .hud{position:absolute;left:12px;top:12px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);backdrop-filter: blur(6px);}
+    .hud .score{font-size:20px;font-weight:700;color:var(--hud-text);}
+    .hud .info{font-size:12px;color:var(--muted);margin-top:6px;}
+    .centerWord{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.45);padding:18px 26px;border-radius:12px;border:1px solid rgba(255,255,255,0.04);text-align:center;}
+    .centerWord .lang{font-size:12px;color:var(--muted);margin-bottom:6px;}
+    .centerWord .word{font-size:48px;font-weight:800;color:var(--hud-text);letter-spacing:1px;}
+    .footer{display:flex;gap:8px;position:absolute;right:12px;top:12px;}
+    .btn{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--hud-text);padding:8px 10px;border-radius:8px;font-size:13px;cursor:pointer;}
+    .status{position:absolute;right:12px;bottom:12px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));padding:8px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);font-size:13px;color:var(--muted);}
+    .legend{position:absolute;left:12px;bottom:12px;padding:8px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);background:rgba(0,0,0,0.35);font-size:13px;color:var(--muted);}
+    .legend .item{display:flex;gap:8px;align-items:center;margin-bottom:6px;}
+    .dot{width:12px;height:12px;border-radius:3px;display:inline-block;}
+    .dot.es{background:#ff6b6b;}
+    .dot.en{background:#4da6ff;}
+    .dot.fr{background:#9b59b6;}
+    .dot.pt{background:#f39c12;}
+    .quad-guide{position:absolute;inset:0;pointer-events:none;}
+    .quad-guide::before,.quad-guide::after{content:"";position:absolute;background:linear-gradient(90deg, rgba(255,255,255,0.02), transparent);width:2px;left:50%;top:0;bottom:0;transform:translateX(-50%);}
+    .quad-guide::after{background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent);height:2px;left:0;right:0;top:50%;transform:translateY(-50%);}
+    .countdownOverlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;}
+    .countdownNumber{font-size:96px;font-weight:900;color:rgba(255,255,255,0.95);text-shadow:0 6px 30px rgba(0,0,0,0.7);}
+    @media (max-width:520px){
+      .centerWord .word{font-size:28px;}
+      .stage{height:360px;}
+      .countdownNumber{font-size:48px;}
+    }
+  </style>
+
+  <!-- MediaPipe -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="stage" id="stage">
+      <video id="cam" autoplay playsinline></video>
+      <canvas id="overlay"></canvas>
+
+      <div class="quad-guide"></div>
+
+      <div class="hud" id="hud">
+        <div class="score">Puntuación: <span id="score">0</span></div>
+        <div class="info">Acierto: +1 · Error: -1 · Confirmación: 2s · Un voto por palabra · Cooldown 3s</div>
+      </div>
+
+      <div class="centerWord" id="centerWord">
+        <div class="lang" id="wordLang">Idioma</div>
+        <div class="word" id="wordText">palabra</div>
+      </div>
+
+      <div class="footer">
+        <button class="btn" id="startBtn">Iniciar</button>
+        <button class="btn" id="stopBtn">Detener</button>
+        <button class="btn" id="resetBtn">Reiniciar</button>
+      </div>
+
+      <div class="legend" id="legend">
+        <div class="item"><span class="dot es"></span> Español (derecha arriba)</div>
+        <div class="item"><span class="dot en"></span> Inglés (izquierda arriba)</div>
+        <div class="item"><span class="dot fr"></span> Francés (izquierda abajo)</div>
+        <div class="item"><span class="dot pt"></span> Portugués (derecha abajo)</div>
+      </div>
+
+      <div class="status" id="status">Estado: esperando</div>
+
+      <div class="countdownOverlay" id="countdownOverlay" style="display:none;">
+        <div class="countdownNumber" id="countdownNumber">3</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ======= Palabras por idioma =======
+    const WORDS = {
+      es: ["hola","gracias","amigo","comida","casa","libro","escuela","familia","perro","gato"],
+      en: ["hello","thank you","friend","food","house","book","school","family","dog","cat"],
+      fr: ["bonjour","merci","ami","nourriture","maison","livre","école","famille","chien","chat"],
+      pt: ["olá","obrigado","amigo","comida","casa","livro","escola","família","cachorro","gato"]
+    };
+    const LANG_BY_QUAD = { RT: 'es', LT: 'en', LB: 'fr', RB: 'pt' };
+
+    // ======= DOM =======
+    const videoElement = document.getElementById('cam');
+    const canvasElement = document.getElementById('overlay');
+    const canvasCtx = canvasElement.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const wordTextEl = document.getElementById('wordText');
+    const wordLangEl = document.getElementById('wordLang');
+    const statusEl = document.getElementById('status');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const countdownOverlay = document.getElementById('countdownOverlay');
+    const countdownNumber = document.getElementById('countdownNumber');
+
+    // ======= Estado del juego =======
+    let score = 0;
+    let current = { lang: null, word: null };
+    let lastDecisionTime = 0;
+    const COOLDOWN_MS = 1000;
+    let running = false;
+
+    // ======= Confirmación estable (2s) =======
+    let lastQuadSeen = null;
+    let stableStartTime = null;
+    const STABLE_MS = 2000;
+
+    // ======= Bloqueo de decisión (un solo voto por palabra) =======
+    let decisionLocked = false;
+    const POST_DECISION_COOLDOWN = 3000;
+
+    // ======= Audio FX (WebAudio) =======
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = AudioCtx ? new AudioCtx() : null;
+
+    function beep(frequency = 440, duration = 0.12, type = 'sine', gain = 0.08){
+      if(!audioCtx) return;
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = type;
+      o.frequency.value = frequency;
+      g.gain.value = gain;
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.start();
+      o.stop(audioCtx.currentTime + duration);
+    }
+    function successSound(){ beep(880, 0.12, 'sine', 0.09); setTimeout(()=>beep(1100,0.08,'sine',0.06),90); }
+    function errorSound(){ beep(160, 0.18, 'sawtooth', 0.12); }
+    function confirmTone(){ beep(600, 0.08, 'triangle', 0.07); }
+    function clickTick(){ beep(1200, 0.04, 'square', 0.04); }
+
+    // ======= Utilidades =======
+    function dist(a,b){ const dx=a.x-b.x, dy=a.y-b.y; return Math.hypot(dx,dy); }
+    function pickRandomWord(){
+      const langs = Object.keys(WORDS);
+      const lang = langs[Math.floor(Math.random()*langs.length)];
+      const list = WORDS[lang];
+      const word = list[Math.floor(Math.random()*list.length)];
+      return { lang, word };
+    }
+    function showNextWord(){
+      current = pickRandomWord();
+      wordTextEl.textContent = current.word;
+      const langNames = { es: "Español", en: "Inglés", fr: "Francés", pt: "Portugués" };
+      wordLangEl.textContent = langNames[current.lang] || current.lang;
+    }
+    function updateScore(delta){
+      score += delta;
+      scoreEl.textContent = score;
+      statusEl.textContent = (delta>0) ? `Acierto +${delta}` : `Error ${delta}`;
+      statusEl.style.color = (delta>0) ? 'var(--success)' : 'var(--danger)';
+      setTimeout(()=>{ statusEl.textContent = 'Estado: esperando'; statusEl.style.color = ''; }, 900);
+    }
+
+    // ======= Determinar cuadrante =======
+    function getQuadrant(xNorm, yNorm){
+      const left = xNorm < 0.5;
+      const top = yNorm < 0.5;
+      if(!left && top) return 'RT';
+      if(left && top) return 'LT';
+      if(left && !top) return 'LB';
+      if(!left && !top) return 'RB';
+      return null;
+    }
+
+    // ======= MediaPipe Hands setup =======
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.7,
+      minTrackingConfidence: 0.6
+    });
+    hands.onResults(onResults);
+
+    let camera = null;
+    function startCamera(){
+      canvasElement.width = videoElement.clientWidth;
+      canvasElement.height = videoElement.clientHeight;
+      camera = new Camera(videoElement, {
+        onFrame: async () => { await hands.send({image: videoElement}); },
+        width: 1280,
+        height: 720
+      });
+      camera.start();
+    }
+    function stopCamera(){ if(camera) camera.stop(); }
+
+    // ======= Cooldown visual y lógico tras decisión =======
+    function startPostDecisionCooldown(seconds = 3){
+      decisionLocked = true;
+      countdownOverlay.style.display = 'flex';
+      let remaining = seconds;
+      countdownNumber.textContent = remaining;
+      clickTick();
+      const interval = setInterval(()=>{
+        remaining--;
+        if(remaining > 0){
+          countdownNumber.textContent = remaining;
+          clickTick();
+        } else {
+          clearInterval(interval);
+          countdownOverlay.style.display = 'none';
+          decisionLocked = false;
+          statusEl.textContent = 'Estado: listo';
+        }
+      }, 1000);
+    }
+
+    // ======= onResults =======
+    function onResults(results){
+      canvasCtx.save();
+      canvasCtx.clearRect(0,0,canvasElement.width,canvasElement.height);
+
+      // overlay oscuro
+      canvasCtx.fillStyle = 'rgba(0,0,0,0.12)';
+      canvasCtx.fillRect(0,0,canvasElement.width,canvasElement.height);
+
+      // guías
+      canvasCtx.strokeStyle = 'rgba(255,255,255,0.03)';
+      canvasCtx.lineWidth = 2;
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(canvasElement.width/2,0);
+      canvasCtx.lineTo(canvasElement.width/2,canvasElement.height);
+      canvasCtx.stroke();
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(0,canvasElement.height/2);
+      canvasCtx.lineTo(canvasElement.width,canvasElement.height/2);
+      canvasCtx.stroke();
+
+      // mostrar objetivo pequeño
+      canvasCtx.fillStyle = 'rgba(255,255,255,0.06)';
+      canvasCtx.font = '12px Inter, Arial';
+      canvasCtx.fillText(`Objetivo: ${current.word} (${current.lang || '—'})`, 12, 36);
+
+      if(results.multiHandLandmarks && results.multiHandLandmarks.length > 0){
+        const landmarks = results.multiHandLandmarks[0];
+
+        // dibujar mano (las utilidades de drawing_utils dibujan en coordenadas normalizadas,
+        // pero como el canvas está en el mismo espacio visual que el video espejado,
+        // convertimos manualmente los puntos para que coincidan con el video espejado)
+        // Para mantener consistencia visual, dibujamos conectores y landmarks manualmente transformando X.
+        // Primero, transformamos landmarks a coordenadas canvas con X invertida.
+        const transformed = landmarks.map(lm => ({ x: 1 - lm.x, y: lm.y, z: lm.z }));
+
+        // dibujar conexiones y puntos (usando drawing_utils con coordenadas transformadas)
+        drawConnectors(canvasCtx, transformed, HAND_CONNECTIONS, {color:'#00e5ff', lineWidth:2});
+        drawLandmarks(canvasCtx, transformed, {color:'#fff', lineWidth:1});
+
+        // centro de la mano (promedio) usando transformed coords
+        let sumX=0,sumY=0;
+        for(const lm of transformed){ sumX += lm.x; sumY += lm.y; }
+        const cx = sumX / transformed.length;
+        const cy = sumY / transformed.length;
+
+        // coordenadas canvas (cx ya está invertido respecto al original)
+        const xCanvas = cx * canvasElement.width;
+        const yCanvas = cy * canvasElement.height;
+
+        // punto central
+        canvasCtx.fillStyle = 'rgba(255,255,255,0.9)';
+        canvasCtx.beginPath();
+        canvasCtx.arc(xCanvas, yCanvas, 8, 0, Math.PI*2);
+        canvasCtx.fill();
+
+        // normalizados para decidir cuadrante (usar cx,cy de transformed)
+        const xNorm = cx;
+        const yNorm = cy;
+        const quad = getQuadrant(xNorm, yNorm);
+
+        // mostrar cuadrante detectado
+        canvasCtx.fillStyle = 'rgba(0,0,0,0.6)';
+        canvasCtx.font = '14px Inter, Arial';
+        canvasCtx.fillText(`Cuadrante: ${quad}`, 12, canvasElement.height - 18);
+
+        // ======= Lógica de confirmación estable (2s) =======
+        const now = Date.now();
+
+        if(decisionLocked) {
+          canvasCtx.fillStyle = 'rgba(255,255,255,0.06)';
+          canvasCtx.font = '13px Inter, Arial';
+          canvasCtx.fillText('Cooldown activo', 12, canvasElement.height - 36);
+        } else {
+          if(quad !== lastQuadSeen){
+            lastQuadSeen = quad;
+            stableStartTime = now;
+            clickTick();
+          } else {
+            if(stableStartTime === null) stableStartTime = now;
+            const stableElapsed = now - stableStartTime;
+
+            // dibujar barra de progreso
+            if(quad){
+              const progress = Math.min(1, stableElapsed / STABLE_MS);
+              const barW = 140;
+              const barH = 10;
+              const bx = canvasElement.width - barW - 12;
+              const by = 12;
+              canvasCtx.fillStyle = 'rgba(255,255,255,0.06)';
+              canvasCtx.fillRect(bx, by, barW, barH);
+              canvasCtx.fillStyle = 'rgba(77,166,255,0.95)';
+              canvasCtx.fillRect(bx, by, barW * progress, barH);
+              canvasCtx.fillStyle = 'rgba(255,255,255,0.8)';
+              canvasCtx.font = '12px Inter, Arial';
+              const msLeft = Math.max(0, STABLE_MS - stableElapsed);
+              canvasCtx.fillText(msLeft > 0 ? `Confirmando ${Math.ceil(msLeft/1000*10)/10}s` : 'Confirmado', bx - 8 - 80, by + barH);
+            }
+
+            if(stableElapsed >= STABLE_MS && (now - lastDecisionTime > COOLDOWN_MS) && !decisionLocked){
+              decisionLocked = true;
+              lastDecisionTime = now;
+              confirmTone();
+
+              setTimeout(()=>{
+                const expectedLang = current.lang;
+                const selectedLang = LANG_BY_QUAD[quad];
+                if(selectedLang){
+                  if(selectedLang === expectedLang){
+                    successSound();
+                    updateScore(+1);
+                  } else {
+                    errorSound();
+                    updateScore(-1);
+                  }
+                }
+                statusEl.textContent = `Siguiente en ${POST_DECISION_COOLDOWN/1000}s`;
+                startPostDecisionCooldown(POST_DECISION_COOLDOWN/1000);
+                setTimeout(()=>{ showNextWord(); }, POST_DECISION_COOLDOWN + 120);
+                stableStartTime = null;
+                lastQuadSeen = null;
+              }, 120);
+            }
+          }
+        }
+
+      } else {
+        // no hay mano detectada: reset estabilidad
+        lastQuadSeen = null;
+        stableStartTime = null;
+        canvasCtx.fillStyle = 'rgba(255,255,255,0.06)';
+        canvasCtx.font = '14px Inter, Arial';
+        canvasCtx.fillText('Mano no detectada', 12, canvasElement.height - 18);
+      }
+
+      canvasCtx.restore();
+    }
+
+    // ======= Controles =======
+    startBtn.addEventListener('click', ()=>{
+      if(running) return;
+      running = true;
+      score = 0;
+      scoreEl.textContent = score;
+      lastQuadSeen = null;
+      stableStartTime = null;
+      decisionLocked = false;
+      showNextWord();
+      startCamera();
+      statusEl.textContent = 'Estado: en ejecución';
+      if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    });
+
+    stopBtn.addEventListener('click', ()=>{
+      if(!running) return;
+      running = false;
+      stopCamera();
+      statusEl.textContent = 'Estado: detenido';
+    });
+
+    resetBtn.addEventListener('click', ()=>{
+      score = 0;
+      scoreEl.textContent = score;
+      lastQuadSeen = null;
+      stableStartTime = null;
+      decisionLocked = false;
+      showNextWord();
+      statusEl.textContent = 'Estado: reiniciado';
+    });
+
+    // ajustar canvas al tamaño del video cuando cambie
+    function resizeCanvas(){
+      canvasElement.width = videoElement.clientWidth;
+      canvasElement.height = videoElement.clientHeight;
+    }
+    window.addEventListener('resize', resizeCanvas);
+
+    // Pedir permiso de cámara al cargar (no iniciar automáticamente)
+    (async function init(){
+      try{
+        const stream = await navigator.mediaDevices.getUserMedia({video:true});
+        videoElement.srcObject = stream;
+        videoElement.onloadedmetadata = () => { resizeCanvas(); };
+        statusEl.textContent = 'Estado: cámara lista. Presiona Iniciar.';
+      }catch(err){
+        statusEl.textContent = 'Error: no se pudo acceder a la cámara.';
+        console.error(err);
+      }
+    })();
+
+    // Mostrar primera palabra vacía
+    wordTextEl.textContent = '—';
+    wordLangEl.textContent = '—';
+  </script>
+</body>
+</html>
